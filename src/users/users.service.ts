@@ -1,9 +1,14 @@
 import * as bcrypt from 'bcrypt';
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { Subject } from 'rxjs';
 import { DatabaseService } from '../database/database.service';
+import type { AccountMii, PlayableMii } from './account-mii';
 
 @Injectable()
 export class UsersService {
+  private readonly miiChanges = new Subject<{ userId: number; avatar: PlayableMii }>();
+  readonly miiChanges$ = this.miiChanges.asObservable();
+
   constructor(private readonly db: DatabaseService) {}
 
   async createUser(username: string, email: string, password: string) {
@@ -33,11 +38,29 @@ export class UsersService {
       pos_y: number;
       pos_z: number;
       rot_y: number;
+      avatar: PlayableMii | null;
     }>(
-      'SELECT id, username, email, pos_x, pos_y, pos_z, rot_y FROM users WHERE id = $1',
+      "SELECT id, username, email, pos_x, pos_y, pos_z, rot_y, mii->'avatar' AS avatar FROM users WHERE id = $1",
       [id],
     );
     return user;
+  }
+
+  async getMii(userId: number): Promise<AccountMii | null> {
+    const [user] = await this.db.query<{ mii: AccountMii | null }>(
+      'SELECT mii FROM users WHERE id = $1', [userId],
+    );
+    if (!user) throw new NotFoundException('Usuario no encontrado.');
+    return user.mii;
+  }
+
+  async saveMii(userId: number, mii: AccountMii): Promise<AccountMii> {
+    const [user] = await this.db.query<{ mii: AccountMii }>(
+      'UPDATE users SET mii = $1::jsonb WHERE id = $2 RETURNING mii', [JSON.stringify(mii), userId],
+    );
+    if (!user) throw new NotFoundException('Usuario no encontrado.');
+    this.miiChanges.next({ userId, avatar: user.mii.avatar });
+    return user.mii;
   }
 
   async updatePosition(

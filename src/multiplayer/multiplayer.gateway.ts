@@ -13,9 +13,11 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { JwtService } from '@nestjs/jwt';
+import { OnModuleDestroy } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { AIService } from '../ai/ai.service';
 import { UsersService } from '../users/users.service';
+import { isPlayableMii, PlayableMii } from '../users/account-mii';
 
 interface Player {
   id: string;        // socket.id
@@ -26,37 +28,41 @@ interface Player {
   animation?: string;
   ray?: any;
   avatar?: PlayableMii;
-}
-
-interface PlayableMii {
-  studio: string;
-  parts: number[];
-}
-
-function isPlayableMii(value: unknown): value is PlayableMii {
-  const avatar = value as Partial<PlayableMii> | null;
-  return typeof avatar?.studio === 'string' && /^[a-f0-9]{92}$/i.test(avatar.studio)
-    && Array.isArray(avatar.parts) && avatar.parts.length === 9
-    && avatar.parts.every(part => Number.isInteger(part) && part >= -1 && part <= 255);
+  hasAccountMii?: boolean;
 }
 
 @WebSocketGateway({
   cors: { origin: '*' },
 })
 export class MultiplayerGateway //Aqui comienza ------------------
-  implements OnGatewayConnection, OnGatewayDisconnect
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
 {
   @WebSocketServer()
   server: Server;
 
   private players = new Map<string, Player>();
   private lastSaveTimes = new Map<string, number>();
+  private readonly miiSubscription;
 
   constructor(
     private readonly jwtService: JwtService,
     private readonly aiService: AIService,
     private readonly usersService: UsersService,
-  ) {}
+  ) {
+    this.miiSubscription = this.usersService.miiChanges$.subscribe(({ userId, avatar }) => {
+      for (const player of this.players.values()) {
+        if (player.userId !== userId) continue;
+        player.hasAccountMii = true;
+        if (JSON.stringify(player.avatar) === JSON.stringify(avatar)) continue;
+        player.avatar = avatar;
+        this.server.emit('player-avatar-changed', this.avatarUpdate(player));
+      }
+    });
+  }
+
+  onModuleDestroy() {
+    this.miiSubscription.unsubscribe();
+  }
 
   async handleConnection(client: Socket) {
   try {
@@ -108,6 +114,8 @@ export class MultiplayerGateway //Aqui comienza ------------------
         : { x: 0, y: 0, z: 0 },
       rotation: dbUser ? { y: dbUser.rot_y } : { y: 0 },
       animation: 'idle',
+      avatar: dbUser?.avatar ?? undefined,
+      hasAccountMii: Boolean(dbUser?.avatar),
     };
 
     this.players.set(client.id, player);
@@ -181,7 +189,7 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
   @SubscribeMessage('set-player-avatar')
   handleAvatar(@ConnectedSocket() client: Socket, @MessageBody() value: unknown) {
     const player = this.players.get(client.id);
-    if (client.data.role !== 'player' || !player || (value !== null && !isPlayableMii(value))) return;
+    if (client.data.role !== 'player' || !player || player.hasAccountMii || (value !== null && !isPlayableMii(value))) return;
 
     const now = Date.now();
     if (now - (client.data.lastAvatarChange ?? 0) < 1000) return;
@@ -190,14 +198,18 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
     client.data.lastAvatarChange = now;
     player.avatar = avatar;
 
-    client.broadcast.emit('player-avatar-changed', {
+    client.broadcast.emit('player-avatar-changed', this.avatarUpdate(player));
+  }
+
+  private avatarUpdate(player: Player) {
+    return {
       id: player.id,
       username: player.username,
       position: player.position,
       rotation: player.rotation,
       animation: player.animation,
       avatar: player.avatar,
-    });
+    };
   }
 
     @SubscribeMessage('update-position')
