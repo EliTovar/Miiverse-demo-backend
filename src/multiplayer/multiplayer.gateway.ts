@@ -25,6 +25,19 @@ interface Player {
   rotation?: any;
   animation?: string;
   ray?: any;
+  avatar?: PlayableMii;
+}
+
+interface PlayableMii {
+  studio: string;
+  parts: number[];
+}
+
+function isPlayableMii(value: unknown): value is PlayableMii {
+  const avatar = value as Partial<PlayableMii> | null;
+  return typeof avatar?.studio === 'string' && /^[a-f0-9]{92}$/i.test(avatar.studio)
+    && Array.isArray(avatar.parts) && avatar.parts.length === 9
+    && avatar.parts.every(part => Number.isInteger(part) && part >= -1 && part <= 255);
 }
 
 @WebSocketGateway({
@@ -61,6 +74,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
           username: p.username,
           position: p.position,
           rotation: p.rotation,
+          avatar: p.avatar,
           animation: p.animation ?? 'idle', // 🔥 CLAVE
         })),
       );
@@ -105,6 +119,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
         username: p.username,
         position: p.position,
         rotation: p.rotation,
+        avatar: p.avatar,
         animation: p.animation ?? 'idle',
       })),
     );
@@ -156,11 +171,34 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
       username: p.username,
       position: p.position,
       rotation: p.rotation,
+      avatar: p.avatar,
       animation: p.animation ?? 'idle', // 🔥 CLAVE
     })),
   );
 }
 
+
+  @SubscribeMessage('set-player-avatar')
+  handleAvatar(@ConnectedSocket() client: Socket, @MessageBody() value: unknown) {
+    const player = this.players.get(client.id);
+    if (client.data.role !== 'player' || !player || (value !== null && !isPlayableMii(value))) return;
+
+    const now = Date.now();
+    if (now - (client.data.lastAvatarChange ?? 0) < 1000) return;
+    const avatar = value === null ? undefined : { studio: value.studio, parts: value.parts };
+    if (JSON.stringify(player.avatar) === JSON.stringify(avatar)) return;
+    client.data.lastAvatarChange = now;
+    player.avatar = avatar;
+
+    client.broadcast.emit('player-avatar-changed', {
+      id: player.id,
+      username: player.username,
+      position: player.position,
+      rotation: player.rotation,
+      animation: player.animation,
+      avatar: player.avatar,
+    });
+  }
 
     @SubscribeMessage('update-position')
   handleUpdatePosition(
