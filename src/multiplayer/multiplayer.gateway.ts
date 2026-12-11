@@ -19,6 +19,7 @@ import { AIService } from '../ai/ai.service';
 import { UsersService } from '../users/users.service';
 import { isPlayableMii, PlayableMii } from '../users/account-mii';
 import type { MiiAppearance } from '../users/mii-appearance';
+import { checkOrigin } from '../common/cors';
 
 interface Player {
   id: string;        // socket.id
@@ -35,7 +36,7 @@ interface Player {
 }
 
 @WebSocketGateway({
-  cors: { origin: '*' },
+  cors: { origin: checkOrigin },
 })
 export class MultiplayerGateway //Aqui comienza ------------------
   implements OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy

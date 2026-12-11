@@ -1,12 +1,13 @@
 import { NestFactory } from '@nestjs/core';
 import compression from 'compression';
 import { AppModule } from './app.module';
+import { allowedOrigins } from './common/cors';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   app.enableCors({
-    origin: true,
+    origin: allowedOrigins(),
     credentials: true,
   });
 
@@ -17,6 +18,7 @@ async function bootstrap() {
   // se suele hacer allí y esta línea se puede quitar.
   app.use(compression());
 
-  await app.listen(3000);
+  // Render (y casi cualquier hosting) indica el puerto en la variable PORT.
+  await app.listen(Number(process.env.PORT ?? 3000));
 }
 bootstrap();

@@ -1,22 +1,34 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { Pool } from 'pg';
+import { Pool, PoolConfig } from 'pg';
+
+/**
+ * Conexión a PostgreSQL (ver .env.example):
+ * - Producción (Render): DATABASE_URL, la "Internal Database URL" de la base.
+ * - Local: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD y DB_NAME. Solo la
+ *   contraseña es obligatoria.
+ */
+function connectionConfig(): PoolConfig {
+  if (process.env.DATABASE_URL) {
+    return { connectionString: process.env.DATABASE_URL };
+  }
+  if (!process.env.DB_PASSWORD) {
+    throw new Error('Falta DATABASE_URL o DB_PASSWORD en el archivo .env (ver .env.example)');
+  }
+  return {
+    host: process.env.DB_HOST ?? 'localhost',
+    port: Number(process.env.DB_PORT ?? 5432),
+    user: process.env.DB_USER ?? 'postgres',
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME ?? 'SocialMedia',
+  };
+}
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private pool!: Pool;
 
   async onModuleInit(): Promise<void> {
-    // Credenciales desde .env (ver .env.example). Solo la contraseña es obligatoria.
-    if (!process.env.DB_PASSWORD) {
-      throw new Error('Falta DB_PASSWORD en el archivo .env (ver .env.example)');
-    }
-    this.pool = new Pool({
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_PORT ?? 5432),
-      user: process.env.DB_USER ?? 'postgres',
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_NAME ?? 'SocialMedia',
-    });
+    this.pool = new Pool(connectionConfig());
 
     await this.pool.query('SELECT 1');
     console.log('🟢 PostgreSQL conectado');
