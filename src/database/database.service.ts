@@ -41,7 +41,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       ADD COLUMN IF NOT EXISTS pos_y float8 DEFAULT 0,
       ADD COLUMN IF NOT EXISTS pos_z float8 DEFAULT 0,
       ADD COLUMN IF NOT EXISTS rot_y float8 DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS mii jsonb;
+      ADD COLUMN IF NOT EXISTS mii jsonb,
+      ADD COLUMN IF NOT EXISTS appearance jsonb;
     `;
     await this.pool.query(query);
     console.log('🛠️ Schema de persistencia verificado/actualizado');

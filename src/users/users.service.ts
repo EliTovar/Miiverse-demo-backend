@@ -3,10 +3,15 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { Subject } from 'rxjs';
 import { DatabaseService } from '../database/database.service';
 import type { AccountMii, PlayableMii } from './account-mii';
+import type { MiiAppearance } from './mii-appearance';
 
 @Injectable()
 export class UsersService {
-  private readonly miiChanges = new Subject<{ userId: number; avatar: PlayableMii }>();
+  /**
+   * Avisa cuando un usuario guarda su Mii, para que el multijugador lo
+   * reenvíe a los demás. Trae `avatar` (Mii Creator) o `appearance` (editor por piezas).
+   */
+  private readonly miiChanges = new Subject<{ userId: number; avatar?: PlayableMii; appearance?: MiiAppearance }>();
   readonly miiChanges$ = this.miiChanges.asObservable();
 
   constructor(private readonly db: DatabaseService) {}
@@ -39,8 +44,9 @@ export class UsersService {
       pos_z: number;
       rot_y: number;
       avatar: PlayableMii | null;
+      appearance: MiiAppearance | null;
     }>(
-      "SELECT id, username, email, pos_x, pos_y, pos_z, rot_y, mii->'avatar' AS avatar FROM users WHERE id = $1",
+      "SELECT id, username, email, pos_x, pos_y, pos_z, rot_y, mii->'avatar' AS avatar, appearance FROM users WHERE id = $1",
       [id],
     );
     return user;
@@ -61,6 +67,23 @@ export class UsersService {
     if (!user) throw new NotFoundException('Usuario no encontrado.');
     this.miiChanges.next({ userId, avatar: user.mii.avatar });
     return user.mii;
+  }
+
+  async getAppearance(userId: number): Promise<MiiAppearance | null> {
+    const [user] = await this.db.query<{ appearance: MiiAppearance | null }>(
+      'SELECT appearance FROM users WHERE id = $1', [userId],
+    );
+    if (!user) throw new NotFoundException('Usuario no encontrado.');
+    return user.appearance;
+  }
+
+  async saveAppearance(userId: number, appearance: MiiAppearance): Promise<MiiAppearance> {
+    const [user] = await this.db.query<{ appearance: MiiAppearance }>(
+      'UPDATE users SET appearance = $1::jsonb WHERE id = $2 RETURNING appearance', [JSON.stringify(appearance), userId],
+    );
+    if (!user) throw new NotFoundException('Usuario no encontrado.');
+    this.miiChanges.next({ userId, appearance: user.appearance });
+    return user.appearance;
   }
 
   async updatePosition(

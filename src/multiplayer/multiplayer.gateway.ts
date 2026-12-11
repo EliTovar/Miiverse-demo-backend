@@ -18,6 +18,7 @@ import { Server, Socket } from 'socket.io';
 import { AIService } from '../ai/ai.service';
 import { UsersService } from '../users/users.service';
 import { isPlayableMii, PlayableMii } from '../users/account-mii';
+import type { MiiAppearance } from '../users/mii-appearance';
 
 interface Player {
   id: string;        // socket.id
@@ -29,6 +30,8 @@ interface Player {
   ray?: any;
   avatar?: PlayableMii;
   hasAccountMii?: boolean;
+  /** Mii del editor por piezas; se usa si no hay `avatar` (Mii Creator). */
+  appearance?: MiiAppearance;
 }
 
 @WebSocketGateway({
@@ -49,13 +52,17 @@ export class MultiplayerGateway //Aqui comienza ------------------
     private readonly aiService: AIService,
     private readonly usersService: UsersService,
   ) {
-    this.miiSubscription = this.usersService.miiChanges$.subscribe(({ userId, avatar }) => {
+    this.miiSubscription = this.usersService.miiChanges$.subscribe(({ userId, avatar, appearance }) => {
       for (const player of this.players.values()) {
         if (player.userId !== userId) continue;
-        player.hasAccountMii = true;
-        if (JSON.stringify(player.avatar) === JSON.stringify(avatar)) continue;
-        player.avatar = avatar;
-        this.server.emit('player-avatar-changed', this.avatarUpdate(player));
+        const before = JSON.stringify([player.avatar, player.appearance]);
+        if (avatar) {
+          player.hasAccountMii = true;
+          player.avatar = avatar;
+        }
+        if (appearance) player.appearance = appearance;
+        if (JSON.stringify([player.avatar, player.appearance]) === before) continue;
+        this.server.emit('player-avatar-changed', this.toNetworkPlayer(player));
       }
     });
   }
@@ -75,14 +82,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
 
       client.emit(
         'current-players',
-        Array.from(this.players.values()).map(p => ({
-          id: p.id,
-          username: p.username,
-          position: p.position,
-          rotation: p.rotation,
-          avatar: p.avatar,
-          animation: p.animation ?? 'idle', // 🔥 CLAVE
-        })),
+        Array.from(this.players.values()).map(p => this.toNetworkPlayer(p)),
       );
       return;
     }
@@ -116,23 +116,17 @@ export class MultiplayerGateway //Aqui comienza ------------------
       animation: 'idle',
       avatar: dbUser?.avatar ?? undefined,
       hasAccountMii: Boolean(dbUser?.avatar),
+      appearance: dbUser?.appearance ?? undefined,
     };
 
     this.players.set(client.id, player);
 
     client.emit(
       'current-players',
-      Array.from(this.players.values()).map((p) => ({
-        id: p.id,
-        username: p.username,
-        position: p.position,
-        rotation: p.rotation,
-        avatar: p.avatar,
-        animation: p.animation ?? 'idle',
-      })),
+      Array.from(this.players.values()).map((p) => this.toNetworkPlayer(p)),
     );
 
-    client.broadcast.emit('player-joined', player);
+    client.broadcast.emit('player-joined', this.toNetworkPlayer(player));
   }
 
   @SubscribeMessage('authenticate')
@@ -174,14 +168,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
 handleRequestPlayers(@ConnectedSocket() client: Socket) {
   client.emit(
     'current-players',
-    Array.from(this.players.values()).map(p => ({
-      id: p.id,
-      username: p.username,
-      position: p.position,
-      rotation: p.rotation,
-      avatar: p.avatar,
-      animation: p.animation ?? 'idle', // 🔥 CLAVE
-    })),
+    Array.from(this.players.values()).map(p => this.toNetworkPlayer(p)),
   );
 }
 
@@ -198,17 +185,19 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
     client.data.lastAvatarChange = now;
     player.avatar = avatar;
 
-    client.broadcast.emit('player-avatar-changed', this.avatarUpdate(player));
+    client.broadcast.emit('player-avatar-changed', this.toNetworkPlayer(player));
   }
 
-  private avatarUpdate(player: Player) {
+  /** Lo que los demás clientes reciben de un jugador (sin userId ni datos internos). */
+  private toNetworkPlayer(player: Player) {
     return {
       id: player.id,
       username: player.username,
       position: player.position,
       rotation: player.rotation,
-      animation: player.animation,
+      animation: player.animation ?? 'idle',
       avatar: player.avatar,
+      appearance: player.appearance,
     };
   }
 
