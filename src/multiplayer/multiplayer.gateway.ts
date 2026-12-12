@@ -17,9 +17,11 @@ import { OnModuleDestroy } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { AIService } from '../ai/ai.service';
 import { UsersService } from '../users/users.service';
+import { MovementControlsService } from '../users/movement-controls.service';
 import { isPlayableMii, PlayableMii } from '../users/account-mii';
 import type { MiiAppearance } from '../users/mii-appearance';
 import { checkOrigin } from '../common/cors';
+import { chooseSpawnPosition } from './spawn-position';
 
 interface Player {
   id: string;        // socket.id
@@ -47,12 +49,17 @@ export class MultiplayerGateway //Aqui comienza ------------------
   private players = new Map<string, Player>();
   private lastSaveTimes = new Map<string, number>();
   private readonly miiSubscription;
+  private readonly movementSubscription;
 
   constructor(
     private readonly jwtService: JwtService,
     private readonly aiService: AIService,
     private readonly usersService: UsersService,
+    private readonly movementControls: MovementControlsService,
   ) {
+    this.movementSubscription = this.movementControls.changes$.subscribe(() => {
+      this.server?.emit('movement-controls-changed');
+    });
     this.miiSubscription = this.usersService.miiChanges$.subscribe(({ userId, avatar, appearance }) => {
       for (const player of this.players.values()) {
         if (player.userId !== userId) continue;
@@ -70,6 +77,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
 
   onModuleDestroy() {
     this.miiSubscription.unsubscribe();
+    this.movementSubscription.unsubscribe();
   }
 
   async handleConnection(client: Socket) {
@@ -90,7 +98,6 @@ export class MultiplayerGateway //Aqui comienza ------------------
 
       try {
         const payload = this.jwtService.verify(token);
-        client.data.role = 'player';
         await this.initializePlayer(client, payload);
       } catch (e) {
         console.error('❌ Error de verificación JWT:', e.message);
@@ -103,17 +110,27 @@ export class MultiplayerGateway //Aqui comienza ------------------
   }
 
   private async initializePlayer(client: Socket, payload: any) {
+    const existing = this.players.get(client.id);
+    if (existing?.userId === payload.sub) {
+      client.emit('current-players', Array.from(this.players.values()).map(p => this.toNetworkPlayer(p)));
+      return;
+    }
+    const version = (client.data.authVersion ?? 0) + 1;
+    client.data.authVersion = version;
     // 💾 Cargar persistencia desde DB
     const dbUser = await this.usersService.findById(payload.sub);
+    if (!client.connected || client.data.authVersion !== version) return;
+    if (!dbUser) throw new Error('Usuario no encontrado.');
 
     const player: Player = {
       id: client.id,
       userId: payload.sub,
-      username: payload.username,
-      position: dbUser
-        ? { x: dbUser.pos_x, y: dbUser.pos_y, z: dbUser.pos_z }
-        : { x: 0, y: 0, z: 0 },
-      rotation: dbUser ? { y: dbUser.rot_y } : { y: 0 },
+      username: dbUser.username,
+      position: chooseSpawnPosition(
+        { x: dbUser.pos_x, y: dbUser.pos_y, z: dbUser.pos_z },
+        [...this.players.values()].filter(p => p.id !== client.id && p.position).map(p => p.position),
+      ),
+      rotation: { y: Number.isFinite(dbUser.rot_y) ? dbUser.rot_y : 0 },
       animation: 'idle',
       avatar: dbUser?.avatar ?? undefined,
       hasAccountMii: Boolean(dbUser?.avatar),
@@ -121,6 +138,7 @@ export class MultiplayerGateway //Aqui comienza ------------------
     };
 
     this.players.set(client.id, player);
+    client.data.role = 'player';
 
     client.emit(
       'current-players',
@@ -137,7 +155,6 @@ export class MultiplayerGateway //Aqui comienza ------------------
   ) {
     try {
       const payload = this.jwtService.verify(data.token);
-      client.data.role = 'player';
       await this.initializePlayer(client, payload);
     } catch (e) {
       console.error('❌ Error de autenticación dinámica:', e.message);
@@ -146,21 +163,22 @@ export class MultiplayerGateway //Aqui comienza ------------------
 
 
   async handleDisconnect(client: Socket) {
+    client.data.authVersion = (client.data.authVersion ?? 0) + 1;
     const player = this.players.get(client.id);
 
     if (player) {
       console.log('🚫 Cliente desconectado:', player.username);
 
       // 💾 Guardado final al desconectar (AWAITED para evitar race conditions)
-      if (player.position && player.position.x !== 0) {
+      this.players.delete(client.id);
+      this.lastSaveTimes.delete(client.id);
+      this.server.emit('player-left', client.id);
+      if (player.position) {
         await this.usersService
           .updatePosition(player.userId, player.position, player.rotation)
           .catch((err) => console.error('Error en guardado final:', err));
       }
 
-      this.players.delete(client.id);
-      this.lastSaveTimes.delete(client.id);
-      this.server.emit('player-left', client.id);
     }
   }
 
@@ -189,6 +207,20 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
     client.broadcast.emit('player-avatar-changed', this.toNetworkPlayer(player));
   }
 
+  /** Resuelve el jugador por socket en el servidor; no expone el id de cuenta. */
+  @SubscribeMessage('get-player-context')
+  async handlePlayerContext(@MessageBody() value: unknown) {
+    const id = (value as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string' || id.length > 128) return { error: 'Jugador no válido.' };
+    const player = this.players.get(id);
+    if (!player) return { error: 'El jugador ya no está conectado.' };
+    try {
+      return await this.usersService.getLatestDrawingCategory(player.userId);
+    } catch {
+      return { error: 'No se pudo obtener la categoría.' };
+    }
+  }
+
   /** Lo que los demás clientes reciben de un jugador (sin userId ni datos internos). */
   private toNetworkPlayer(player: Player) {
     return {
@@ -211,6 +243,7 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
 
     const player = this.players.get(client.id);
     if (!player) return;
+    if (![data?.position?.x, data?.position?.y, data?.position?.z, data?.rotation?.y].every(Number.isFinite)) return;
 
     player.position = data.position;
     player.rotation = data.rotation;
@@ -274,13 +307,18 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
 
   @SubscribeMessage('logout')
   async handleLogout(@ConnectedSocket() client: Socket) {
+    client.data.authVersion = (client.data.authVersion ?? 0) + 1;
+    client.data.role = 'spectator';
     const player = this.players.get(client.id);
 
     if (player) {
       console.log('👋 Logout voluntario:', client.id);
 
       // 💾 Guardado final al cerrar sesión (AWAITED)
-      if (player.position && player.position.x !== 0) {
+      this.players.delete(client.id);
+      this.lastSaveTimes.delete(client.id);
+      this.server.emit('player-left', client.id);
+      if (player.position) {
         await this.usersService
           .updatePosition(player.userId, player.position, player.rotation)
           .catch((err) =>
@@ -288,9 +326,6 @@ handleRequestPlayers(@ConnectedSocket() client: Socket) {
           );
       }
 
-      this.players.delete(client.id);
-      this.lastSaveTimes.delete(client.id);
-      this.server.emit('player-left', client.id);
     }
 
     // 👇 SOLO CAMBIAMOS ROL, NO CERRAMOS SOCKET

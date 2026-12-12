@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
+import { parseMiiPortrait } from '../users/account-mii';
 import {
   MiiversePost,
   MiiverseTopPlayer,
@@ -9,6 +10,8 @@ import {
   PageQuery,
 } from './miiverse-post.entity';
 import {
+  accountAvatarPath,
+  authorAvatarPath,
   drawingPath,
   ORDER_BY,
   POST_COLUMNS,
@@ -21,19 +24,26 @@ export class ProfilesService {
   constructor(private readonly db: DatabaseService) {}
 
   /**
-   * Búsqueda de usuarios por nombre (sin distinguir mayúsculas). Solo salen
-   * quienes tienen posts, porque el perfil se construye a partir de ellos.
+   * Búsqueda por nombre, incluyendo cuentas con retrato que aún no tienen posts.
    * Sin texto devuelve los más activos. Máximo 30 resultados.
    */
   async searchUsers(search?: string): Promise<MiiverseUserSummary[]> {
     const term = search?.trim();
     return this.db.query<MiiverseUserSummary>(
-      `SELECT username,
-              (ARRAY_AGG(mii_avatar_url ORDER BY created_at DESC))[1] AS avatar_url,
-              COUNT(*)::int AS posts_count
-         FROM miiverse_posts
-        WHERE $1::text IS NULL OR username ILIKE '%' || $1 || '%'
-        GROUP BY username
+      `SELECT * FROM (
+        SELECT p.username,
+               (ARRAY_AGG(${authorAvatarPath('p')} ORDER BY p.created_at DESC))[1] AS avatar_url,
+               COUNT(*)::int AS posts_count
+          FROM miiverse_posts p
+         WHERE $1::text IS NULL OR p.username ILIKE '%' || $1 || '%'
+         GROUP BY p.username
+        UNION ALL
+        SELECT DISTINCT ON (u.username) u.username, ${accountAvatarPath('u')}, 0
+          FROM users u
+         WHERE ($1::text IS NULL OR u.username ILIKE '%' || $1 || '%')
+           AND u.mii->>'portrait' IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM miiverse_posts p WHERE p.username = u.username)
+      ) profiles
         ORDER BY posts_count DESC, username ASC
         LIMIT 30`,
       [term ? term : null],
@@ -41,27 +51,37 @@ export class ProfilesService {
   }
 
   /**
-   * Perfil público a partir de los posts del usuario. Se busca por `username`
-   * porque los posts de ejemplo no tienen `user_id`. No expone email ni rol.
+   * Perfil público a partir de sus posts o, si todavía no publica, de su Mii.
+   * Se busca por `username` para conservar los perfiles de ejemplo.
    */
   async getUserProfile(
     username: string,
     query: PageQuery,
   ): Promise<MiiverseUserProfile> {
     const [summary] = await this.db.query<Omit<MiiverseUserProfile, 'posts'>>(
-      `SELECT username,
-              (ARRAY_AGG(mii_avatar_url ORDER BY created_at DESC))[1] AS avatar_url,
+      `SELECT p.username,
+              (ARRAY_AGG(${authorAvatarPath('p')} ORDER BY p.created_at DESC))[1] AS avatar_url,
               COUNT(*)::int AS posts_count,
               COALESCE(SUM(yeahs), 0)::int AS yeahs_received,
               COUNT(DISTINCT NULLIF(${POST_COMMUNITY_KEY}, ''))::int AS communities_count,
               MIN(created_at) AS first_post_at
-         FROM miiverse_posts
+         FROM miiverse_posts p
         WHERE username = $1
         GROUP BY username`,
       [username],
     );
-    if (!summary)
-      throw new NotFoundException('El usuario no tiene publicaciones');
+    if (!summary) {
+      const [account] = await this.db.query<Omit<MiiverseUserProfile, 'posts'>>(
+        `SELECT u.username, ${accountAvatarPath('u')} AS avatar_url,
+                0 AS posts_count, 0 AS yeahs_received, 0 AS communities_count,
+                NULL::timestamptz AS first_post_at
+           FROM users u WHERE u.username = $1
+           ORDER BY u.id LIMIT 1`,
+        [username],
+      );
+      if (!account) throw new NotFoundException('El usuario no existe');
+      return { ...account, posts: [] };
+    }
 
     const posts = await this.db.query<MiiversePost>(
       `SELECT ${POST_COLUMNS} FROM miiverse_posts p WHERE username = $1
@@ -69,6 +89,16 @@ export class ProfilesService {
       [username, query.limit, (query.page - 1) * query.limit],
     );
     return { ...summary, posts };
+  }
+
+  /** Solo expone el retrato público, nunca los datos del editor ni el email. */
+  async getAvatar(id: number): Promise<Buffer> {
+    const [row] = await this.db.query<{ portrait: string | null }>(
+      "SELECT mii->>'portrait' AS portrait FROM users WHERE id = $1", [id],
+    );
+    const portrait = parseMiiPortrait(row?.portrait);
+    if (!portrait) throw new NotFoundException('El usuario no tiene retrato');
+    return Buffer.from(portrait.slice('data:image/png;base64,'.length), 'base64');
   }
 
   // ─── Top Players semanal ──────────────────────────────────────────────────
@@ -89,7 +119,7 @@ export class ProfilesService {
          SELECT (date_trunc('week', NOW() AT TIME ZONE $1) - ($2::int * INTERVAL '7 days')) AT TIME ZONE $1 AS start
        ),
        per_post AS (
-         SELECT p.id, p.username, p.mii_avatar_url, ${drawingPath('p')} AS drawing_url, p.created_at, COUNT(*)::int AS yeahs
+         SELECT p.id, p.username, ${authorAvatarPath('p')} AS mii_avatar_url, ${drawingPath('p')} AS drawing_url, p.created_at, COUNT(*)::int AS yeahs
            FROM miiverse_yeahs y
            JOIN miiverse_posts p ON p.id = y.post_id
            CROSS JOIN week w

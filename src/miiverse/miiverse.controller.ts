@@ -121,6 +121,15 @@ export class MiiverseController {
     return this.profiles.searchUsers(q);
   }
 
+  @Get('users/:id/avatar')
+  async getAvatar(@Param('id', ParseIntPipe) id: number, @Res() res: express.Response) {
+    const portrait = await this.profiles.getAvatar(id);
+    res.set('Content-Type', 'image/png');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'public, no-cache');
+    res.send(portrait);
+  }
+
   /**
    * Top Players: los 5 usuarios con más Yeahs recibidos en la semana (lunes a
    * domingo en la zona `tz`). `weeksAgo` = 0 semana actual, 1 la anterior…

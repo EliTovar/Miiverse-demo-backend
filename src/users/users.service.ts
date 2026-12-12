@@ -60,6 +60,19 @@ export class UsersService {
     return user.mii;
   }
 
+  /** Categoría pública del último dibujo de la cuenta, no del último post de texto. */
+  async getLatestDrawingCategory(userId: number): Promise<{ hasDrawing: boolean; category: string | null }> {
+    const [drawing] = await this.db.query<{ category: string | null }>(
+      `SELECT NULLIF(btrim(game_title), '') AS category
+         FROM miiverse_posts
+        WHERE user_id = $1 AND NULLIF(drawing_url, '') IS NOT NULL
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [userId],
+    );
+    return { hasDrawing: Boolean(drawing), category: drawing?.category ?? null };
+  }
+
   async saveMii(userId: number, mii: AccountMii): Promise<AccountMii> {
     const [user] = await this.db.query<{ mii: AccountMii }>(
       'UPDATE users SET mii = $1::jsonb WHERE id = $2 RETURNING mii', [JSON.stringify(mii), userId],

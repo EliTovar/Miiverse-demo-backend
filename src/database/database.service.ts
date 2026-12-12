@@ -54,7 +54,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       ADD COLUMN IF NOT EXISTS pos_z float8 DEFAULT 0,
       ADD COLUMN IF NOT EXISTS rot_y float8 DEFAULT 0,
       ADD COLUMN IF NOT EXISTS mii jsonb,
-      ADD COLUMN IF NOT EXISTS appearance jsonb;
+      ADD COLUMN IF NOT EXISTS appearance jsonb,
+      ADD COLUMN IF NOT EXISTS keyboard_controls boolean;
+
+      CREATE TABLE IF NOT EXISTS world_controls (
+        id boolean PRIMARY KEY DEFAULT TRUE CHECK (id),
+        keyboard_enabled boolean NOT NULL DEFAULT FALSE
+      );
+      INSERT INTO world_controls (id) VALUES (TRUE) ON CONFLICT DO NOTHING;
     `;
     await this.pool.query(query);
     console.log('🛠️ Schema de persistencia verificado/actualizado');

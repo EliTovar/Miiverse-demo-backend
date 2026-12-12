@@ -43,12 +43,24 @@ export function drawingPath(alias: string): string {
                ELSE '/miiverse/posts/' || ${alias}.id || '/drawing' END`;
 }
 
+/** Foto actual de la cuenta, sin copiar la imagen a cada publicación. */
+export function accountAvatarPath(alias: string): string {
+  return `CASE WHEN ${alias}.mii->>'portrait' IS NOT NULL
+    THEN '/miiverse/users/' || ${alias}.id || '/avatar?v=' || md5(${alias}.mii->>'portrait') END`;
+}
+
+/** Los posts de ejemplo y cuentas sin retrato conservan su avatar anterior. */
+export function authorAvatarPath(alias: string): string {
+  return `COALESCE((SELECT ${accountAvatarPath('u')} FROM users u WHERE u.id = ${alias}.user_id),
+    ${alias}.mii_avatar_url)`;
+}
+
 /**
  * Columnas de un post tal como las devuelve la API (sin el número de
  * comentarios). `drawing_url` es la ruta del dibujo, no el dibujo.
  * Exige que la tabla se llame `p`.
  */
-export const POST_FIELDS = `p.id, p.user_id, p.username, p.mii_avatar_url, p.content_text,
+export const POST_FIELDS = `p.id, p.user_id, p.username, ${authorAvatarPath('p')} AS mii_avatar_url, p.content_text,
   ${drawingPath('p')} AS drawing_url, p.screenshot_url, p.game_title, p.yeahs,
   p.created_at, p.is_seed, p.is_spoiler`;
 

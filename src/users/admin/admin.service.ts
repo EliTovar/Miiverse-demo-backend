@@ -8,6 +8,7 @@ export interface AdminUserRow {
   username: string;
   email: string;
   role: Role;
+  keyboard_controls: boolean | null;
   created_at: Date | null;
   posts_count: number;
   comments_count: number;
@@ -54,7 +55,7 @@ export class AdminService {
   async listUsers(search: string | undefined, page: number, limit: number): Promise<AdminUserRow[]> {
     const term = search?.trim();
     return this.db.query<AdminUserRow>(
-      `SELECT u.id, u.username, u.email, u.role, u.created_at,
+      `SELECT u.id, u.username, u.email, u.role, u.created_at, u.keyboard_controls,
               (SELECT COUNT(*)::int FROM miiverse_posts p WHERE p.user_id = u.id)    AS posts_count,
               (SELECT COUNT(*)::int FROM miiverse_comments c WHERE c.user_id = u.id) AS comments_count,
               COUNT(*) OVER()::int AS total

@@ -8,6 +8,7 @@ import { DatabaseService } from '../database/database.service';
 import { CreateCommentDto, UpdateCommentDto } from './dto/create-comment.dto';
 import { MiiverseComment } from './miiverse-post.entity';
 import { PostsService } from './posts.service';
+import { authorAvatarPath } from './miiverse-sql';
 
 /** Largo máximo de un comentario (igual que el texto de un post). */
 const MAX_COMMENT_LENGTH = 500;
@@ -19,7 +20,8 @@ const MAX_COMMENT_LENGTH = 500;
  * Exige que la tabla se llame `c` en el FROM.
  */
 function commentColumns(viewerParam: string): string {
-  return `c.*,
+  return `c.id, c.post_id, c.user_id, c.username, ${authorAvatarPath('c')} AS mii_avatar_url,
+    c.content_text, c.is_spoiler, c.created_at, c.updated_at,
     (SELECT COUNT(*)::int FROM miiverse_comment_yeahs y WHERE y.comment_id = c.id) AS yeahs,
     EXISTS (SELECT 1 FROM miiverse_comment_yeahs y
              WHERE y.comment_id = c.id AND y.user_id = ${viewerParam}) AS yeahed`;

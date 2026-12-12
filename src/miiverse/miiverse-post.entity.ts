@@ -31,18 +31,18 @@ export interface MiiverseCommunityDetail {
   posts: MiiversePost[];
 }
 
-/** Perfil público calculado a partir de los posts del usuario. */
+/** Perfil público con retrato y estadísticas de publicaciones. */
 export interface MiiverseUserProfile {
   username: string;
   avatar_url: string | null;
   posts_count: number;
   yeahs_received: number;
   communities_count: number;
-  first_post_at: Date;
+  first_post_at: Date | null;
   posts: MiiversePost[];
 }
 
-/** Resultado de la búsqueda de usuarios (solo usuarios con posts). */
+/** Resultado de búsqueda de usuarios con posts o retrato de Mii. */
 export interface MiiverseUserSummary {
   username: string;
   avatar_url: string | null;
